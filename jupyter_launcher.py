@@ -108,12 +108,44 @@ def has_app(prefix, app):
 # ---- finding the environments ----------------------------------------------------
 
 def same_path(a, b):
-	"""True if a and b are the same path. Compares the text when resolve() fails (weird
-	network paths)."""
+	"""True if a and b are the same folder or file. Asks the disk first, so ~/anaconda3 and
+	~/Anaconda3 count as one on macOS and Windows, where capital letters don't matter;
+	falls back to the resolved text when a path is missing or can't be read."""
+	try:
+		return os.path.samefile(a, b)
+	except OSError:
+		pass
 	try:
 		return Path(a).resolve() == Path(b).resolve()
 	except OSError:
 		return str(a) == str(b)
+
+
+def true_case(p):
+	"""p with the capital letters its folder really has (a disk that ignores case answers
+	to ~/anaconda3 when the folder is called Anaconda3)."""
+	try:
+		for q in p.parent.iterdir():
+			if q.name.lower() == p.name.lower() and same_path(q, p):
+				return q
+	except OSError:
+		pass
+	return p
+
+
+def disk_key(p):
+	"""A key that is the same for every path leading to one folder: its device and inode
+	numbers, or the resolved path when the disk gives no inode numbers."""
+	try:
+		st = os.stat(p)
+		if st.st_ino:
+			return f'{st.st_dev}:{st.st_ino}'
+	except OSError:
+		pass
+	try:
+		return str(Path(p).resolve())
+	except OSError:
+		return str(p)
 
 
 class Scanner:
@@ -179,7 +211,13 @@ class Scanner:
 				# CONDA_EXE is <install>/Scripts/conda.exe or <install>/bin/conda, so the install is two levels up
 				p = Path(v)
 				cands.append(p if var in ('MAMBA_ROOT_PREFIX', 'CONDA_ROOT') else p.parent.parent if p.parent.name in ('bin', 'Scripts', 'condabin') else p.parent)
-		return [c for c in dict.fromkeys(cands) if self.is_conda(c)]
+		out = []
+		for c in dict.fromkeys(cands):
+			if self.is_conda(c):
+				c = true_case(c)
+				if not any(same_path(c, o) for o in out):
+					out.append(c)
+		return out
 
 	@staticmethod
 	def sys_roots():
@@ -363,12 +401,9 @@ class Scanner:
 			return []
 
 	def add(self, prefix, kind, name, base=None, python=None):
-		"""Adds an env to the list. The key is the real path, so an env found twice
-		(through a link, say) shows up once."""
-		try:
-			key = str(prefix.resolve())
-		except OSError:
-			key = str(prefix)
+		"""Adds an env to the list. The key says which folder on the disk it is, so an env found
+		twice (through a link, or under two spellings of its name) shows up once."""
+		key = disk_key(prefix)
 		if key in self.found:
 			return
 		exe = python or python_in(prefix)
@@ -555,7 +590,7 @@ def read_key():
 	fd = sys.stdin.fileno()
 	old = termios.tcgetattr(fd)
 	try:
-		tty.setraw(fd)                          # raw mode gives the key without waiting for ENTER
+		tty.setraw(fd, termios.TCSADRAIN)       # raw mode gives the key without waiting for ENTER; keys typed ahead stay
 		ch = os.read(fd, 1).decode(errors='ignore')
 		if ch == '\x1b':                        # ESC alone, or the start of an arrow key sequence
 			if select.select([fd], [], [], 0.05)[0]:

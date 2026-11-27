@@ -37,7 +37,7 @@ def session(home, config, out, steps):
 					except OSError:
 						break
 			seen = seen[seen.index(wait_for) + len(wait_for):]
-			time.sleep(0.15)
+			time.sleep(0.4)                    # the program is back to reading keys by now
 			os.write(fd, keys.encode())
 		# the program's last screen has to be read while waiting, a full terminal buffer
 		# (small on macOS) would stop the program from exiting

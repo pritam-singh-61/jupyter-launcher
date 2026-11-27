@@ -131,19 +131,34 @@ def test_no_access(fake_home, monkeypatch):
 	make_venv(fake_home / 'ok' / '.venv', False)
 	(fake_home / 'System Volume Information').mkdir()
 	(fake_home / 'private' / 'deeper').mkdir(parents=True)
+	private = str(fake_home / 'private')          # the test's own folder, not any /private/var on macOS
 	real_stat, real_scandir = os.stat, os.scandir
 
 	def stat(p, *a, **k):
 		"""os.stat that fails inside the private folder."""
-		if 'private' in str(p) and str(p) != str(fake_home / 'private'):
+		if str(p).startswith(private) and str(p) != private:
 			raise PermissionError(13, 'Permission denied', str(p))
 		return real_stat(p, *a, **k)
 
 	def scandir(p='.'):
 		"""os.scandir that fails for the private folder and System Volume Information."""
-		if 'private' in str(p) or 'System Volume' in str(p):
+		if str(p).startswith(private) or 'System Volume' in str(p):
 			raise PermissionError(13, 'Permission denied', str(p))
 		return real_scandir(p)
 	monkeypatch.setattr(os, 'stat', stat)
 	monkeypatch.setattr(os, 'scandir', scandir)
 	assert names(jl.Scanner().scan()) == ['ok/.venv (venv)']
+
+
+def test_same_folder_two_spellings(fake_home, monkeypatch):
+	"""A disk that ignores case finds ~/anaconda3 and ~/Anaconda3 as one folder, which a
+	link to it stands in for here."""
+	monkeypatch.setattr(jl, 'OS', 'linux')
+	base = make_conda(fake_home / 'Anaconda3', False, base=True)
+	make_conda(base / 'envs' / 'astro', False)
+	try:
+		os.symlink(base, fake_home / 'anaconda3')
+	except (OSError, NotImplementedError):
+		pytest.skip('no links on this system')
+	got = names(jl.Scanner().scan())
+	assert len(got) == 2 and got[0].startswith('base (conda: ') and got[1] == 'astro (conda)'
