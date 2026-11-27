@@ -39,8 +39,22 @@ def session(home, config, out, steps):
 			seen = seen[seen.index(wait_for) + len(wait_for):]
 			time.sleep(0.15)
 			os.write(fd, keys.encode())
-		_, status = os.waitpid(pid, 0)
-		return status
+		# the program's last screen has to be read while waiting, a full terminal buffer
+		# (small on macOS) would stop the program from exiting
+		end = time.time() + 20
+		while True:
+			done, status = os.waitpid(pid, os.WNOHANG)
+			if done:
+				return status
+			if time.time() > end:
+				os.kill(pid, 9)
+				os.waitpid(pid, 0)
+				raise AssertionError(f'the launcher did not exit; screen so far:\n{seen[-1500:]}')
+			if select.select([fd], [], [], 0.1)[0]:
+				try:
+					seen += os.read(fd, 4096).decode(errors='ignore')
+				except OSError:
+					time.sleep(0.05)
 	finally:
 		try:
 			os.close(fd)
